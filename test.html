@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+<title>Video Player</title>
+
+<link rel="stylesheet" href="https://cdn.plyr.io/3.8.4/plyr.css"/>
+
+<style>
+
+body{
+margin:0;
+padding:0;
+background:#000;
+color:#fff;
+overflow:hidden;
+height:100vh;
+width:100vw;
+}
+
+#player{
+width:100vw;
+height:100vh;
+}
+
+#torrent-info{
+
+position:absolute;
+top:10px;
+right:10px;
+
+background:rgba(0,0,0,0.8);
+
+color:#4da6ff;
+
+padding:10px;
+
+border-radius:4px;
+
+font-family:monospace;
+font-size:12px;
+
+z-index:1000;
+
+}
+
+/* Skip Buttons */
+
+#skip-container{
+
+position:absolute;
+bottom:90px;
+right:30px;
+
+display:flex;
+gap:10px;
+
+z-index:20;
+
+}
+
+.skip-btn{
+
+background:rgba(30,30,30,.85);
+
+border:none;
+
+padding:10px 18px;
+
+border-radius:999px;
+
+color:white;
+
+font-size:14px;
+
+font-weight:600;
+
+cursor:pointer;
+
+transition:all .2s ease;
+
+}
+
+.skip-btn:hover{
+
+background:#e50914;
+
+transform:scale(1.05);
+
+}
+
+.hidden{
+
+display:none;
+
+}
+
+</style>
+</head>
+
+<body>
+
+<video id="player" playsinline controls></video>
+
+<div id="skip-container">
+
+<button id="skip-intro" class="skip-btn hidden">Skip Intro</button>
+<button id="skip-recap" class="skip-btn hidden">Skip Recap</button>
+<button id="next-episode" class="skip-btn hidden">Next Episode</button>
+
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1.4.3/dist/hls.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/webtorrent@0.110.0/webtorrent.min.js"></script>
+<script src="https://cdn.plyr.io/3.8.4/plyr.js"></script>
+
+<script>
+
+/* Flask injected data */
+
+const introdb = {{ introdb|safe }};
+const streams = {{ streams|safe }};
+const subtitles = {{ subtitles|safe }};
+
+
+/* Player */
+
+const player = new Plyr('#player',{
+
+controls:[
+'play-large','play','progress','current-time',
+'duration','mute','volume','captions','settings','fullscreen'
+],
+
+settings:['captions','quality','speed'],
+
+captions:{
+active:true,
+update:true,
+language:'en'
+}
+
+});
+
+
+let hlsInstance=null;
+let webTorrentClient=null;
+let currentTorrent=null;
+
+
+/* Video Loader */
+
+function loadVideo(sourceObj){
+
+const video=document.getElementById('player');
+
+player.pause();
+
+const src=sourceObj.url;
+
+const isTorrent=src.startsWith('magnet:') || src.endsWith('.torrent');
+const isHLS=src.includes('.m3u8');
+
+if(isTorrent){
+
+loadTorrent(src);
+return;
+
+}
+
+let plyrSources=[];
+
+if(isHLS){
+
+if(Hls.isSupported()){
+
+hlsInstance=new Hls();
+
+hlsInstance.attachMedia(video);
+hlsInstance.loadSource(src);
+
+}
+
+else if(video.canPlayType('application/vnd.apple.mpegurl')){
+
+video.src=src;
+
+}
+
+plyrSources.push({src:src,type:'application/x-mpegURL'});
+
+}
+
+else{
+
+plyrSources.push({src:src,type:'video/mp4'});
+
+}
+
+/* Subtitles */
+
+const tracks=subtitles.map(s=>({
+
+kind:'captions',
+
+label:s.lang ? s.lang.toUpperCase() : 'Sub',
+
+srclang:s.lang || 'en',
+
+src:s.url,
+
+default:false
+
+}));
+
+player.source={
+
+type:'video',
+
+title:sourceObj.title || sourceObj.name || 'Video',
+
+sources:plyrSources,
+
+tracks:tracks
+
+};
+
+}
+
+
+/* Torrent Loader */
+
+function loadTorrent(torrentId,fileIndex=0){
+
+const video=document.getElementById('player');
+
+if(!webTorrentClient)
+webTorrentClient=new WebTorrent();
+
+if(currentTorrent)
+webTorrentClient.remove(currentTorrent.infoHash);
+
+webTorrentClient.add(torrentId,torrent=>{
+
+currentTorrent=torrent;
+
+const videoFiles=torrent.files.filter(f=>
+['mp4','webm','mkv','avi','mov'].includes(
+f.name.split('.').pop().toLowerCase()
+));
+
+if(videoFiles.length===0) return;
+
+const fileToPlay=videoFiles[Math.min(fileIndex,videoFiles.length-1)];
+
+fileToPlay.getBlobURL((err,url)=>{
+
+if(err){
+console.error(err);
+return;
+}
+
+loadVideo({url:url,title:fileToPlay.name});
+
+});
+
+updateTorrentInfo(torrent);
+
+});
+
+}
+
+
+/* Torrent Info */
+
+function updateTorrentInfo(torrent){
+
+let infoDiv=document.getElementById('torrent-info');
+
+if(!infoDiv){
+
+infoDiv=document.createElement('div');
+infoDiv.id='torrent-info';
+
+document.body.appendChild(infoDiv);
+
+}
+
+function update(){
+
+const progress=Math.round((torrent.progress||0)*100);
+
+infoDiv.innerHTML=`
+
+<strong>WebTorrent Active</strong><br>
+
+Peers: ${torrent.numPeers || 0}<br>
+Progress: ${progress}%<br>
+
+Downloaded: ${formatBytes(torrent.downloaded||0)}<br>
+Total: ${formatBytes(torrent.length||0)}<br>
+
+Hash: ${torrent.infoHash.substring(0,8)}...
+
+`;
+
+}
+
+update();
+
+if(window.torrentStatsInterval)
+clearInterval(window.torrentStatsInterval);
+
+window.torrentStatsInterval=setInterval(update,1000);
+
+}
+
+
+function formatBytes(bytes){
+
+if(bytes===0) return '0 B';
+
+const k=1024;
+const sizes=['B','KB','MB','GB'];
+
+const i=Math.floor(Math.log(bytes)/Math.log(k));
+
+return (bytes/Math.pow(k,i)).toFixed(2)+' '+sizes[i];
+
+}
+
+
+/* Skip Logic */
+
+const skipIntroBtn=document.getElementById("skip-intro");
+const skipRecapBtn=document.getElementById("skip-recap");
+const nextBtn=document.getElementById("next-episode");
+
+const introStart=introdb?.intro?.start_sec;
+const introEnd=introdb?.intro?.end_sec;
+
+const recapStart=introdb?.recap?.start_sec;
+const recapEnd=introdb?.recap?.end_sec;
+
+
+/* Time Watcher */
+
+player.on("timeupdate",()=>{
+
+const t=player.currentTime;
+
+if(introStart){
+
+if(t > introStart-5 && t < introStart+10){
+
+skipIntroBtn.classList.remove("hidden");
+
+}else{
+
+skipIntroBtn.classList.add("hidden");
+
+}
+
+}
+
+if(recapStart){
+
+if(t > recapStart-5 && t < recapStart+10){
+
+skipRecapBtn.classList.remove("hidden");
+
+}else{
+
+skipRecapBtn.classList.add("hidden");
+
+}
+
+}
+
+/* Next Episode */
+
+if(player.duration && player.duration - t < 20){
+
+nextBtn.classList.remove("hidden");
+
+}
+
+});
+
+
+/* Skip Actions */
+
+skipIntroBtn.onclick=()=>{
+
+player.currentTime=introEnd;
+skipIntroBtn.classList.add("hidden");
+
+};
+
+skipRecapBtn.onclick=()=>{
+
+player.currentTime=recapEnd;
+skipRecapBtn.classList.add("hidden");
+
+};
+
+nextBtn.onclick=()=>{
+
+window.location.href="/next_episode";
+
+};
+
+
+/* Auto-load first stream */
+
+if(streams.length>0)
+loadVideo(streams[0]);
+
+</script>
+
+</body>
+</html>
